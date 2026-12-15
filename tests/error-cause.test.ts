@@ -8,8 +8,23 @@
 
 import { describe, it, expect, vi } from 'vitest';
 
-import { ConnectionError, VertaaUXError } from '../src';
+import { APIError, AuthenticationError, ConnectionError, VertaaUXError } from '../src';
 import { HttpClient } from '../src/http-client';
+
+function mockResponse(status: number, body?: unknown, opts?: { jsonError?: unknown }): Response {
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    statusText: 'OK',
+    headers: new Headers(),
+    json: async () => {
+      if (opts?.jsonError) throw opts.jsonError;
+      return body;
+    },
+    text: async () => JSON.stringify(body),
+    clone: () => mockResponse(status, body, opts),
+  } as unknown as Response;
+}
 
 describe('Error#cause chain', () => {
   it('ConnectionError from max-retries carries last network error via .cause', async () => {
@@ -74,5 +89,50 @@ describe('Error#cause chain', () => {
     expect(caught).toBeInstanceOf(VertaaUXError);
     expect(caught).toBeInstanceOf(ConnectionError);
     expect((caught as Error).cause).toBeInstanceOf(TypeError);
+  });
+
+  it('typed errors carry body-parse error via .cause when response body fails to parse', async () => {
+    const parseError = new SyntaxError('Unexpected token < in JSON at position 0');
+    const mockFetch = vi
+      .fn()
+      .mockResolvedValue(mockResponse(502, undefined, { jsonError: parseError }));
+    const client = new HttpClient({
+      apiKey: 'test',
+      fetch: mockFetch as unknown as typeof fetch,
+      maxRetries: 0,
+    });
+
+    let caught: unknown;
+    try {
+      await client.request({ method: 'GET', path: '/test' });
+    } catch (e) {
+      caught = e;
+    }
+
+    expect(caught).toBeInstanceOf(APIError);
+    expect((caught as APIError).statusCode).toBe(502);
+    expect((caught as Error).cause).toBeInstanceOf(SyntaxError);
+    expect(((caught as Error).cause as Error).message).toContain('Unexpected token');
+  });
+
+  it('typed errors from API response with clean body have undefined cause', async () => {
+    const mockFetch = vi
+      .fn()
+      .mockResolvedValue(mockResponse(401, { message: 'bad key' }));
+    const client = new HttpClient({
+      apiKey: 'test',
+      fetch: mockFetch as unknown as typeof fetch,
+      maxRetries: 0,
+    });
+
+    let caught: unknown;
+    try {
+      await client.request({ method: 'GET', path: '/test' });
+    } catch (e) {
+      caught = e;
+    }
+
+    expect(caught).toBeInstanceOf(AuthenticationError);
+    expect((caught as Error).cause).toBeUndefined();
   });
 });

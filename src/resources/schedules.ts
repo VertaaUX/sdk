@@ -15,6 +15,21 @@ import type {
 } from '../types';
 import type { CallOptions } from '../types/config';
 
+type ScheduleDetail = Schedule & { runs?: Schedule['recent_runs'] };
+type ScheduleResponse = ScheduleDetail | { schedule: ScheduleDetail };
+
+/** Expose the declared Schedule fields without discarding legacy .schedule access. */
+function readSchedule(response: ScheduleResponse): Schedule {
+  const detail = 'schedule' in response ? response.schedule : response;
+  const { runs, ...fields } = detail;
+  const recentRuns = fields.recent_runs ?? runs;
+  return {
+    ...response,
+    ...fields,
+    ...(recentRuns === undefined ? {} : { recent_runs: recentRuns }),
+  };
+}
+
 /**
  * Schedules API - Create and manage scheduled audits.
  *
@@ -44,12 +59,13 @@ export class SchedulesAPI {
   }
 
   async retrieve(scheduleId: string, options?: CallOptions): Promise<Schedule> {
-    return this.http.request<Schedule>({
+    const response = await this.http.request<ScheduleResponse>({
       method: 'GET',
       path: `/schedules/${encodeURIComponent(scheduleId)}`,
       signal: options?.signal,
       timeoutMs: options?.timeoutMs,
     });
+    return readSchedule(response);
   }
 
   async list(
@@ -70,13 +86,14 @@ export class SchedulesAPI {
     params: ScheduleUpdateParams,
     options?: CallOptions
   ): Promise<Schedule> {
-    return this.http.request<Schedule>({
+    const response = await this.http.request<ScheduleResponse>({
       method: 'PATCH',
       path: `/schedules/${encodeURIComponent(scheduleId)}`,
       body: params,
       signal: options?.signal,
       timeoutMs: options?.timeoutMs,
     });
+    return readSchedule(response);
   }
 
   async delete(scheduleId: string, options?: CallOptions): Promise<void> {

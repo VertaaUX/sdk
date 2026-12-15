@@ -100,6 +100,8 @@ try {
 }
 ```
 
+If you abort during a retry delay, the SDK cancels the wait and throws a `ConnectionError` with the abort reason in `cause`. It sends no further requests.
+
 ## Resources
 
 The SDK uses a Stripe-style resource architecture. All resources are accessed as properties on the client instance.
@@ -113,6 +115,12 @@ The SDK uses a Stripe-style resource architecture. All resources are accessed as
 | `client.engines` | `list` | List available audit engine versions |
 | `client.patches` | `generate` | Generate remediation patches for issues |
 | `client.verification` | `run` | Verify patch effectiveness before applying |
+
+### Schedule responses
+
+`retrieve(id)` and `update(id, changes)` expose schedule fields directly. For example, read `result.cron_expression` and `result.recent_runs` after retrieval. The SDK keeps the original `schedule` property at runtime for JavaScript callers that already use it. It reads the returned schedule without a follow-up request.
+
+`create(params)` still returns `{ schedule }`, and `list()` returns `{ schedules }`.
 
 ## Auto-Pagination
 
