@@ -265,6 +265,8 @@ export interface WebhookListResponse {
 export interface ScheduleRun {
   /** Run ID */
   id: string;
+  /** Associated audit, when returned by schedule retrieval. */
+  audit_id?: string | null;
   /** Run status */
   status: AuditStatus;
   /** Overall score */
