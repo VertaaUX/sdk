@@ -104,20 +104,27 @@ describe('CallOptions.signal', () => {
   });
 
   // -------------------------------------------------------------------------
-  // 3. fresh budget per retry: 3 attempts each completing in 0.5x timeoutMs
+  // 3. each retry attempt receives a fresh timeoutMs budget
   // -------------------------------------------------------------------------
 
-  it('fresh budget per retry: 3 attempts each completing in 0.5x timeoutMs', async () => {
+  it('each retry attempt receives a fresh timeoutMs budget', async () => {
     let callCount = 0;
+    const attemptEnteredAt: number[] = [];
     const mockFetch = vi.fn().mockImplementation(
       (_url: string, init?: RequestInit) =>
         new Promise<Response>((resolve, reject) => {
+          const currentAttempt = callCount;
           callCount += 1;
-          // Resolve halfway through the timeout budget. If signals were
-          // shared across retries, the second attempt would start aborted.
+          attemptEnteredAt.push(Date.now());
+          // Attempt 0: fail with transient 500 after 60ms (well within 200ms budget)
+          // Attempt 1: succeed with 200 after 60ms (proves fresh budget; if budgets
+          // were shared across attempts, attempt 1 would inherit attempt 0's
+          // partially-consumed 200ms timer and would race against the backoff).
+          const status = currentAttempt === 0 ? 500 : 200;
+          const body = currentAttempt === 0 ? { error: 'transient' } : { ok: true };
           const t = setTimeout(
-            () => resolve(mockResponse(200, { ok: true })),
-            50,
+            () => resolve(mockResponse(status, body)),
+            60,
           );
           init?.signal?.addEventListener('abort', () => {
             clearTimeout(t);
@@ -132,14 +139,61 @@ describe('CallOptions.signal', () => {
       apiKey: 'test_key_123',
       fetch: mockFetch as unknown as typeof fetch,
       maxRetries: 2,
-      timeout: 100,
+      timeout: 200,
     });
 
-    await client.request({ method: 'GET', path: '/test' });
-    // First attempt succeeds at 50ms; retry path never entered. The test
-    // pins the per-attempt-fresh-signal contract: if budgets were shared,
-    // the timeout would already be partially consumed by the time the
-    // second attempt entered fetch, but here attempt 1 alone suffices.
+    const result = await client.request({ method: 'GET', path: '/test' });
+
+    expect(attemptEnteredAt).toHaveLength(2);
+    expect(result).toEqual({ ok: true });
+    expect(callCount).toBe(2);
+  });
+
+  // -------------------------------------------------------------------------
+  // 5. abort during retry backoff is observed before next attempt (CR-01)
+  // -------------------------------------------------------------------------
+
+  it('abort during retry backoff is observed before next attempt', async () => {
+    const controller = new AbortController();
+    let callCount = 0;
+    const mockFetch = vi.fn().mockImplementation(
+      (_url: string, init?: RequestInit) =>
+        new Promise<Response>((resolve, reject) => {
+          callCount += 1;
+          // Attempt 0: respond with 500 quickly so we enter the backoff sleep.
+          // Attempt 1, if entered, would also respond with 500.
+          const t = setTimeout(
+            () => resolve(mockResponse(500, { error: 'transient' })),
+            10,
+          );
+          init?.signal?.addEventListener('abort', () => {
+            clearTimeout(t);
+            const err = Object.assign(new Error('aborted'), {
+              name: 'AbortError',
+            });
+            reject(err);
+          });
+        }),
+    );
+    const client = new HttpClient({
+      apiKey: 'test_key_123',
+      fetch: mockFetch as unknown as typeof fetch,
+      maxRetries: 2,
+      timeout: 5_000,
+    });
+
+    const promise = client.request({
+      method: 'GET',
+      path: '/test',
+      signal: controller.signal,
+    });
+    // baseDelayMs = 300 + jitter, so abort at 50ms lands deep inside the
+    // exponential-backoff sleep between attempt 0 and attempt 1.
+    setTimeout(() => controller.abort(), 50);
+
+    await expect(promise).rejects.toBeInstanceOf(ConnectionError);
+    // Critical assertion: the second fetch attempt was never entered because
+    // the abort short-circuited the backoff sleep.
     expect(callCount).toBe(1);
   });
 

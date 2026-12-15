@@ -100,6 +100,8 @@ try {
 }
 ```
 
+If you abort during a retry delay, the SDK cancels the wait and throws a `ConnectionError` with the abort reason in `cause`. It sends no further requests.
+
 ## Resources
 
 The SDK uses a Stripe-style resource architecture. All resources are accessed as properties on the client instance.

@@ -105,7 +105,6 @@ export class HttpClient {
     const baseDelay = DEFAULTS.baseDelayMs;
     const maxDelay = DEFAULTS.maxDelayMs;
     const timeoutMs = options.timeoutMs ?? this.timeout;
-    let lastError: unknown = undefined;
 
     for (let attempt = 0; attempt <= maxRetries; attempt++) {
       // Per-attempt fresh combined signal (D-05). A shared signal across
@@ -125,13 +124,16 @@ export class HttpClient {
         if (isRetryable && hasRetriesLeft) {
           const delay = this.calculateDelay(response, attempt, baseDelay, maxDelay);
           cleanup();
-          await this.sleep(delay);
+          try {
+            await this.sleep(delay, options.signal);
+          } catch (abortErr) {
+            throw new ConnectionError('Request aborted', abortErr);
+          }
           continue;
         }
 
         return this.handleErrorResponse(response);
       } catch (error) {
-        lastError = error;
         if (error instanceof VertaaUXError) {
           throw error;
         }
@@ -139,7 +141,11 @@ export class HttpClient {
         if (this.isNetworkError(error) && attempt < maxRetries) {
           const delay = this.calculateDelay(null, attempt, baseDelay, maxDelay);
           cleanup();
-          await this.sleep(delay);
+          try {
+            await this.sleep(delay, options.signal);
+          } catch (abortErr) {
+            throw new ConnectionError('Request aborted', abortErr);
+          }
           continue;
         }
 
@@ -165,7 +171,13 @@ export class HttpClient {
       }
     }
 
-    throw new ConnectionError('Max retries exceeded', lastError);
+    // Unreachable: every path inside the for-loop body terminates (return,
+    // throw, or continue with attempt < maxRetries guard). The TypeScript
+    // control-flow analyzer cannot prove this, so retain a throw to satisfy
+    // the Promise<T> return type. The real max-retries cause-bearing throw
+    // lives at the network-error catch arm above.
+    /* istanbul ignore next */
+    throw new ConnectionError('Unreachable: retry loop exited without resolution');
   }
 
   private async executeRequest(options: RequestOptions): Promise<Response> {
@@ -191,11 +203,11 @@ export class HttpClient {
   }
 
   private async handleErrorResponse(response: Response): Promise<never> {
-    const errorBody = await this.safeParseJson(response);
+    const { body: errorBody, parseError } = await this.safeParseJson(response);
     const message = this.extractErrorMessage(errorBody, response.statusText);
     const requestId = this.extractRequestId(response, errorBody);
 
-    throw this.createTypedError(response, errorBody, message, requestId);
+    throw this.createTypedError(response, errorBody, message, requestId, parseError);
   }
 
   private calculateDelay(
@@ -248,8 +260,24 @@ export class HttpClient {
     return undefined;
   }
 
-  private sleep(ms: number): Promise<void> {
-    return new Promise((resolve) => setTimeout(resolve, ms));
+  private sleep(ms: number, signal?: AbortSignal): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
+      if (signal?.aborted) {
+        reject(signal.reason ?? new Error('Aborted'));
+        return;
+      }
+      const onAbort = () => {
+        clearTimeout(timer);
+        reject(signal?.reason ?? new Error('Aborted'));
+      };
+      const timer = setTimeout(() => {
+        if (signal) {
+          signal.removeEventListener('abort', onAbort);
+        }
+        resolve();
+      }, ms);
+      signal?.addEventListener('abort', onAbort, { once: true });
+    });
   }
 
   private isNetworkError(error: unknown): boolean {
@@ -299,11 +327,13 @@ export class HttpClient {
     return headers;
   }
 
-  private async safeParseJson(response: Response): Promise<unknown> {
+  private async safeParseJson(
+    response: Response
+  ): Promise<{ body: unknown; parseError?: unknown }> {
     try {
-      return await response.json();
-    } catch {
-      return undefined;
+      return { body: await response.json() };
+    } catch (parseError) {
+      return { body: undefined, parseError };
     }
   }
 
@@ -332,17 +362,18 @@ export class HttpClient {
     response: Response,
     body: unknown,
     message: string,
-    requestId?: string
+    requestId?: string,
+    cause?: unknown
   ): Error {
     const status = response.status;
     const bodyObj = body && typeof body === 'object' ? (body as Record<string, unknown>) : {};
 
     switch (status) {
       case 401:
-        return new AuthenticationError(message, requestId);
+        return new AuthenticationError(message, requestId, cause);
 
       case 403:
-        return new PermissionError(message, requestId);
+        return new PermissionError(message, requestId, cause);
 
       case 404: {
         const errorCode = typeof bodyObj.error === 'string' ? bodyObj.error : '';
@@ -350,26 +381,26 @@ export class HttpClient {
         if (errorCode.includes('job')) resource = 'audit';
         else if (errorCode.includes('webhook')) resource = 'webhook';
         else if (errorCode.includes('schedule')) resource = 'schedule';
-        return new NotFoundError(message, { resource, requestId });
+        return new NotFoundError(message, { resource, requestId }, cause);
       }
 
       case 409:
-        return new IdempotencyError(message, requestId);
+        return new IdempotencyError(message, requestId, cause);
 
       case 429: {
         const retryAfter = this.parseRetryAfterSeconds(response);
-        return new RateLimitError(message, { retryAfter, requestId });
+        return new RateLimitError(message, { retryAfter, requestId }, cause);
       }
 
       case 400: {
         const errors = this.extractValidationErrors(bodyObj);
         const param = typeof bodyObj.param === 'string' ? bodyObj.param : undefined;
-        return new ValidationError(message, { param, errors, requestId });
+        return new ValidationError(message, { param, errors, requestId }, cause);
       }
 
       default: {
         const code = typeof bodyObj.error === 'string' ? bodyObj.error : undefined;
-        return new APIError(message, status, { code, requestId });
+        return new APIError(message, status, { code, requestId }, cause);
       }
     }
   }
