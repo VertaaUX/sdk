@@ -105,16 +105,18 @@ describe('Enum Consistency', () => {
 
   // -- IssueSeverity --
   describe('IssueSeverity', () => {
-    it('includes error, warning, info', () => {
-      const valid: IssueSeverity[] = ['error', 'warning', 'info'];
-      expect(valid).toHaveLength(3);
+    it('accepts current and legacy audit severities', () => {
+      const valid: IssueSeverity[] = [
+        'critical', 'high', 'medium', 'low', 'info', 'error', 'warning',
+      ];
+      expect(valid).toHaveLength(7);
       valid.forEach((v) => expect(typeof v).toBe('string'));
     });
 
     it('rejects invalid values at type level', () => {
       // @ts-expect-error — intentionally invalid value
-      const _invalid: IssueSeverity = 'critical';
-      expect(_invalid).toBe('critical');
+      const _invalid: IssueSeverity = 'urgent';
+      expect(_invalid).toBe('urgent');
     });
   });
 

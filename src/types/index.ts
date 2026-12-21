@@ -22,9 +22,16 @@ export type AuditStatus = 'queued' | 'running' | 'completed' | 'failed';
 export type AuditMode = 'basic' | 'standard' | 'deep';
 
 /**
- * Issue severity levels.
+ * Current audit severities plus error and warning from legacy results.
  */
-export type IssueSeverity = 'error' | 'warning' | 'info';
+export type IssueSeverity =
+  | 'critical'
+  | 'high'
+  | 'medium'
+  | 'low'
+  | 'info'
+  | 'error'
+  | 'warning';
 
 /**
  * Issue category domains.
@@ -174,7 +181,9 @@ export interface Audit {
   ruleset_version?: string;
   /** Audit scores (present if completed) */
   scores?: AuditScores;
-  /** Legacy issues array (present if completed) */
+  /** Number of issue pages reported by GET /audit/{job_id}. */
+  total_pages?: number;
+  /** Issues on the returned page. */
   issues?: Issue[];
   /** New findings array with evidence (present if completed) */
   findings?: Finding[];
