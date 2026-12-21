@@ -1,7 +1,7 @@
 /**
  * CI/CD integration example
  *
- * Fails the build if critical accessibility issues are found
+ * Fails the build if critical or high severity issues are found
  * or if the score is below a threshold.
  *
  * Run: npx ts-node examples/ci-integration.ts https://your-preview-url.com
@@ -25,7 +25,7 @@ async function runCIAudit(options: CIOptions): Promise<void> {
 
   console.log(`Auditing: ${url}`);
   console.log(`  Min score: ${minScore}`);
-  console.log(`  Fail on error-severity issues: ${failOnError}`);
+  console.log(`  Fail on critical, high or legacy error issues: ${failOnError}`);
   if (maxIssues) console.log(`  Max issues: ${maxIssues}`);
   console.log('');
 
@@ -51,6 +51,12 @@ async function runCIAudit(options: CIOptions): Promise<void> {
     process.exit(1);
   }
 
+  // retrieve() returns one page. Never certify the whole audit from a partial list.
+  if ((failOnError || maxIssues !== undefined) && (result.total_pages ?? 1) > 1) {
+    console.error('Incomplete issue list. Check every page before passing this audit.');
+    process.exit(1);
+  }
+
   const { scores, issues } = result;
   if (!scores) {
     console.error('No scores available');
@@ -60,10 +66,11 @@ async function runCIAudit(options: CIOptions): Promise<void> {
   // Display results
   console.log('Results:');
   console.log(`  Overall score: ${scores.overall}/100`);
-  console.log(`  Issues: ${issues?.length ?? 0} total`);
+  console.log(`  Issues: ${issues?.length ?? 0} on this page`);
 
-  const errorCount = issues?.filter((i) => i.severity === 'error').length ?? 0;
-  console.log(`  Error-severity: ${errorCount}`);
+  const prioritySeverities = new Set(['critical', 'high', 'error']);
+  const errorCount = issues?.filter((i) => prioritySeverities.has(i.severity)).length ?? 0;
+  console.log(`  Critical, high or legacy error: ${errorCount}`);
   console.log('');
 
   // Check thresholds
@@ -74,7 +81,7 @@ async function runCIAudit(options: CIOptions): Promise<void> {
   }
 
   if (failOnError && errorCount > 0) {
-    failures.push(`Found ${errorCount} error-severity issue(s)`);
+    failures.push(`Found ${errorCount} critical, high or legacy error issue(s)`);
   }
 
   if (maxIssues && issues && issues.length > maxIssues) {
